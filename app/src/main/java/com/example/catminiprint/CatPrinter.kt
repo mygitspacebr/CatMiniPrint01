@@ -14,6 +14,7 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import java.util.UUID
@@ -29,6 +30,10 @@ sealed class PrintItem {
  * Gerencia a conexão Bluetooth LE com a impressora e o envio dos dados
  * no protocolo Cat Printer. Todas as operações de impressão devem rodar
  * fora da thread principal (elas fazem pausas entre linhas).
+ *
+ * A sequência de impressão segue o projeto Cat-Printer (NaitLee):
+ * preparar -> linhas de bitmap -> finalizar, respeitando o controle
+ * de fluxo (pausa/retomada) que a impressora envia por notificação.
  */
 class CatPrinter(private val context: Context) {
 
@@ -38,7 +43,12 @@ class CatPrinter(private val context: Context) {
 
     /** Modelo selecionado na tela (MXW01, GB01, GB02, GB03, MX05, MX06, MX10). */
     var model: String = "MXW01"
-    private val isMx10: Boolean get() = model == "MX10"
+
+    /**
+     * Modelos novos usam um prefixo 0x12 no comando de início de impressão.
+     * A MXW01 é um modelo novo; os GB/GT antigos não usam o prefixo.
+     */
+    var newKind: Boolean = true
 
     private val bluetoothAdapter: BluetoothAdapter? by lazy {
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
@@ -48,6 +58,9 @@ class CatPrinter(private val context: Context) {
     private var dataChar: BluetoothGattCharacteristic? = null
     private var scanning = false
     private val foundDevices = LinkedHashMap<String, BluetoothDevice>()
+
+    @Volatile
+    private var paused = false
 
     val isConnected: Boolean get() = gatt != null && dataChar != null
 
@@ -134,6 +147,7 @@ class CatPrinter(private val context: Context) {
         }
         gatt = null
         dataChar = null
+        paused = false
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -146,6 +160,7 @@ class CatPrinter(private val context: Context) {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 dataChar = null
                 this@CatPrinter.gatt = null
+                paused = false
                 log("Desconectado.")
                 onDisconnected?.invoke()
             }
@@ -172,7 +187,7 @@ class CatPrinter(private val context: Context) {
                     )
                     if (desc != null) {
                         @Suppress("DEPRECATION")
-                        if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        if (Build.VERSION.SDK_INT >= 33) {
                             gatt.writeDescriptor(desc, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                         } else {
                             desc.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -201,7 +216,16 @@ class CatPrinter(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            log("Resposta da impressora: " + value.joinToString(" ") { "%02X".format(it) })
+            // Controle de fluxo: a impressora pede pausa ou libera o envio.
+            if (value.contentEquals(CatProtocol.FLOW_PAUSE)) {
+                paused = true
+                log("Impressora pediu pausa (buffer cheio).")
+            } else if (value.contentEquals(CatProtocol.FLOW_RESUME)) {
+                paused = false
+                log("Impressora liberou o envio.")
+            } else {
+                log("Resposta da impressora: " + value.joinToString(" ") { "%02X".format(it) })
+            }
         }
     }
 
@@ -216,15 +240,67 @@ class CatPrinter(private val context: Context) {
         return try {
             c.value = bytes
             c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            g.writeCharacteristic(c)
+            val ok = g.writeCharacteristic(c)
+            if (!ok) log("Escrita BLE recusada pelo Android.")
+            ok
         } catch (e: Exception) {
             log("Erro de escrita BLE: ${e.message}")
             false
         }
     }
 
-    private fun writePacket(cmd: Byte, data: ByteArray): Boolean =
-        writeRaw(CatProtocol.buildPacket(cmd, data))
+    /** Espera a impressora liberar o envio (controle de fluxo), no máx. 10 s. */
+    private fun waitIfPaused() {
+        var waited = 0
+        while (paused && waited < 10_000) {
+            Thread.sleep(200)
+            waited += 200
+        }
+        if (paused) {
+            log("A impressora continua pausada após 10 s; seguindo mesmo assim.")
+            paused = false
+        }
+    }
+
+    private fun sendCommand(bytes: ByteArray, label: String) {
+        waitIfPaused()
+        val ok = writeRaw(bytes)
+        if (!ok) log("Falha ao enviar: $label")
+        Thread.sleep(20)
+    }
+
+    // ---------------- Sequência de impressão ----------------
+
+    /** Comandos iniciais de uma impressão (igual ao projeto Cat-Printer). */
+    private fun preparePrint() {
+        sendCommand(CatProtocol.getStatePacket(), "estado")
+        sendCommand(CatProtocol.startPrintingPacket(newKind), "iniciar impressão")
+        sendCommand(CatProtocol.setDpiPacket(), "DPI 200")
+        sendCommand(CatProtocol.setSpeedPacket(32), "velocidade 32")
+        sendCommand(CatProtocol.setEnergyPacket(0x3000), "energia")
+        sendCommand(CatProtocol.applyEnergyPacket(), "aplicar energia")
+        sendCommand(CatProtocol.updateDevicePacket(), "atualizar")
+        sendCommand(CatProtocol.LATTICE_START, "início do lattice")
+    }
+
+    /** Comandos finais de uma impressão. */
+    private fun finishPrint() {
+        sendCommand(CatProtocol.LATTICE_END, "fim do lattice")
+        sendCommand(CatProtocol.setSpeedPacket(8), "velocidade 8")
+        sendCommand(CatProtocol.feedPacket(128), "avanço de papel")
+        sendCommand(CatProtocol.getStatePacket(), "estado")
+    }
+
+    /** Teste isolado: só avança o papel, sem imprimir nada. */
+    fun testFeed() {
+        if (!isConnected) {
+            log("Não conectado a nenhuma impressora.")
+            return
+        }
+        log("Testando avanço de papel…")
+        val ok = writeRaw(CatProtocol.feedPacket(128))
+        log(if (ok) "Comando de avanço enviado." else "Falha ao enviar o avanço.")
+    }
 
     // ---------------- Impressão ----------------
 
@@ -242,15 +318,17 @@ class CatPrinter(private val context: Context) {
             val scaled = CatProtocol.scaleToWidth(rotated)
             val lines = CatProtocol.bitmapToScanlines(scaled)
             log("Imprimindo ${lines.size} linhas…")
-            writePacket(CatProtocol.CMD_SET_QUALITY, byteArrayOf(0x33))
-            writePacket(CatProtocol.CMD_SET_DRAWING_MODE, byteArrayOf(0x00))
-            writeRaw(CatProtocol.LATTICE_START)
+            preparePrint()
             for (line in lines) {
-                writePacket(CatProtocol.CMD_DATA_LINE, line)
-                Thread.sleep(7)
+                waitIfPaused()
+                val ok = writeRaw(CatProtocol.buildPacket(CatProtocol.CMD_DATA_LINE, line))
+                if (!ok) {
+                    log("Falha ao enviar uma linha da imagem.")
+                    return
+                }
+                Thread.sleep(15)
             }
-            writeRaw(CatProtocol.LATTICE_END)
-            writeRaw(CatProtocol.feedPacket(24, isMx10))
+            finishPrint()
             log("Impressão concluída.")
         } catch (e: Exception) {
             log("Falha ao imprimir: ${e.message}")
@@ -290,7 +368,7 @@ class CatPrinter(private val context: Context) {
                 is PrintItem.Qr -> printQr(item.content, rotationDegrees)
             }
             if (index < items.size - 1) {
-                writeRaw(CatProtocol.feedPacket(16, isMx10))
+                writeRaw(CatProtocol.feedPacket(16))
                 Thread.sleep(300)
             }
         }
