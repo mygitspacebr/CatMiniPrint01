@@ -51,6 +51,26 @@ ou falhar, confira no registro do app as mensagens de conexão e tente
 outro modelo no seletor (algumas variantes mudam pequenos detalhes
 do protocolo).
 
+### v1.1 — o que mudou
+
+A v1.0 conectava, mas não imprimia nada na MXW01. A causa era a
+sequência de impressão incompleta: faltavam os comandos de início de
+sessão, DPI, velocidade, energia e atualização, e o comando 0xBE era
+enviado com o valor errado. A v1.1 usa a sequência completa do projeto
+Cat-Printer (estado -> iniciar -> DPI 200 -> velocidade -> energia ->
+aplicar energia -> atualizar -> lattice), respeita o controle de fluxo
+(pausa/retomada) da impressora, usa avanço de papel de 2 bytes e
+adiciona:
+
+- Botão "Testar avanço de papel": só avança o papel, sem imprimir.
+  Se o papel avançar, a comunicação BLE funciona e o problema é só
+  na impressão; se nem ele avançar, o problema é na conexão/envio.
+- Opção "Impressora nova (prefixo 0x12)": modelos novos como a MXW01
+  usam um prefixo 0x12 no comando de início de impressão. A opção já
+  vem marcada para os modelos MX e desmarcada para GB/GT.
+- Registro mais detalhado: cada falha de escrita e cada pausa da
+  impressora aparece no registro do app.
+
 ## Licença
 
 Código escrito do zero para este projeto. O protocolo usado é documentado
