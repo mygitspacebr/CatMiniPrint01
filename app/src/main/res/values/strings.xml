@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cat Mini Print</string>
+    <string name="title_connection">Impressora</string>
+    <string name="status_disconnected">Desconectado</string>
+    <string name="btn_scan">Buscar impressora</string>
+    <string name="btn_connect">Conectar</string>
+    <string name="btn_disconnect">Desconectar</string>
+    <string name="label_device">Impressora encontrada</string>
+    <string name="label_model">Modelo</string>
+    <string name="label_rotation">Rotação da impressão</string>
+    <string name="label_text">Texto</string>
+    <string name="hint_text">Digite o texto para imprimir…</string>
+    <string name="btn_print_text">Imprimir texto</string>
+    <string name="label_image">Foto / imagem</string>
+    <string name="btn_pick_image">Escolher imagem</string>
+    <string name="btn_print_image">Imprimir imagem</string>
+    <string name="label_qr">QR Code</string>
+    <string name="hint_qr">Texto ou link do QR Code…</string>
+    <string name="btn_print_qr">Imprimir QR Code</string>
+    <string name="label_batch">Impressão em lote</string>
+    <string name="btn_add_text_batch">Adicionar texto ao lote</string>
+    <string name="btn_add_qr_batch">Adicionar QR ao lote</string>
+    <string name="btn_add_image_batch">Adicionar imagem ao lote</string>
+    <string name="btn_print_batch">Imprimir lote</string>
+    <string name="btn_clear_batch">Limpar lote</string>
+    <string name="batch_empty">Lote vazio.</string>
+    <string name="label_log">Registro</string>
+    <string name="rotation_0">0°</string>
+    <string name="rotation_90">90°</string>
+    <string name="rotation_180">180°</string>
+    <string name="rotation_270">270°</string>
+
+    <string-array name="printer_models">
+        <item>MXW01</item>
+        <item>GB01</item>
+        <item>GB02</item>
+        <item>GB03</item>
+        <item>MX05</item>
+        <item>MX06</item>
+        <item>MX10</item>
+    </string-array>
+
+    <string-array name="rotations">
+        <item>0°</item>
+        <item>90°</item>
+        <item>180°</item>
+        <item>270°</item>
+    </string-array>
+</resources>
