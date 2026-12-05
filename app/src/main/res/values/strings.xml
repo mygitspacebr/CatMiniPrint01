@@ -6,6 +6,8 @@
     <string name="btn_scan">Buscar impressora</string>
     <string name="btn_connect">Conectar</string>
     <string name="btn_disconnect">Desconectar</string>
+    <string name="btn_test_feed">Testar avanço de papel</string>
+    <string name="label_new_kind">Impressora nova (prefixo 0x12)</string>
     <string name="label_device">Impressora encontrada</string>
     <string name="label_model">Modelo</string>
     <string name="label_rotation">Rotação da impressão</string>
