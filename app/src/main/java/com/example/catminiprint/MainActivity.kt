@@ -15,6 +15,7 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.ScrollView
@@ -42,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var spinnerModel: Spinner
     private lateinit var spinnerRotation: Spinner
     private lateinit var spinnerDevice: Spinner
+    private lateinit var checkNewKind: CheckBox
     private lateinit var imagePreview: ImageView
 
     private val permissionLauncher =
@@ -93,7 +95,18 @@ class MainActivity : AppCompatActivity() {
         spinnerModel = findViewById(R.id.spinnerModel)
         spinnerRotation = findViewById(R.id.spinnerRotation)
         spinnerDevice = findViewById(R.id.spinnerDevice)
+        checkNewKind = findViewById(R.id.checkNewKind)
         imagePreview = findViewById(R.id.imagePreview)
+
+        // Modelos MX são os mais novos e usam o prefixo 0x12; GB/GT antigos não.
+        spinnerModel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
+                val model = spinnerModel.selectedItem.toString()
+                checkNewKind.isChecked = model.startsWith("MX")
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>) {}
+        }
 
         spinnerDevice.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
@@ -110,6 +123,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnDisconnect).setOnClickListener {
             printer.disconnect()
             statusText.text = getString(R.string.status_disconnected)
+        }
+        findViewById<Button>(R.id.btnTestFeed).setOnClickListener {
+            Thread { printer.testFeed() }.start()
         }
         findViewById<Button>(R.id.btnPrintText).setOnClickListener { onPrintTextClicked() }
         findViewById<Button>(R.id.btnPickImage).setOnClickListener {
@@ -203,7 +219,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         printer.model = spinnerModel.selectedItem.toString()
-        appendLog("Modelo selecionado: ${printer.model}")
+        printer.newKind = checkNewKind.isChecked
+        appendLog("Modelo selecionado: ${printer.model} (novo: ${printer.newKind})")
         printer.connect(device)
     }
 
