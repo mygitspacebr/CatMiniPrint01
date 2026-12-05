@@ -15,8 +15,8 @@ import kotlin.math.roundToInt
 /**
  * Protocolo das mini impressoras térmicas "Cat Printer" (GB01, GB02, GB03,
  * MX05, MX06, MX10, MXW01 e similares), conforme engenharia reversa pública
- * do protocolo (ex.: biblioteca Thermal_Printer de bitbank2 e projeto
- * Cat-Printer de NaitLee).
+ * do protocolo (projeto Cat-Printer de NaitLee, biblioteca Thermal_Printer
+ * de bitbank2 e o script catprinter de rbaron).
  *
  * Transporte: Bluetooth Low Energy, serviço 0xae30, característica de
  * dados 0xae01 (escrita) e de notificação 0xae02.
@@ -28,6 +28,16 @@ import kotlin.math.roundToInt
  *   código-fonte original: DATA 0x10 -> CRC 0x70; DATA 0x00 -> CRC 0x00).
  * - Cada byte de dados de imagem tem os bits invertidos antes do envio.
  * - Largura útil: 384 pixels (48 bytes por linha), 1 bit por pixel.
+ *
+ * Sequência de impressão (igual à do projeto Cat-Printer):
+ *   preparar: estado (0xA3) -> iniciar impressão (0xA3, com prefixo 0x12
+ *     nos modelos novos) -> DPI 200 (0xA4, dado 50) -> velocidade
+ *     (0xBD) -> energia (0xAF) -> aplicar energia (0xBE, dado 0x01) ->
+ *     atualizar (0xA9) -> início do lattice (0xA6)
+ *   dados: linhas de bitmap (0xA2, 48 bytes cada), respeitando o
+ *     controle de fluxo (pausa/retomada) da impressora
+ *   finalizar: fim do lattice (0xA6) -> velocidade 8 (0xBD) ->
+ *     avanço de papel (0xA1) -> estado (0xA3)
  */
 object CatProtocol {
 
@@ -42,10 +52,13 @@ object CatProtocol {
     const val CMD_FEED: Byte = 0xA1.toByte()
     const val CMD_DATA_LINE: Byte = 0xA2.toByte()
     const val CMD_GET_STATE: Byte = 0xA3.toByte()
-    const val CMD_SET_QUALITY: Byte = 0xA4.toByte()
+    const val CMD_SET_DPI: Byte = 0xA4.toByte()
+    const val CMD_LATTICE: Byte = 0xA6.toByte()
     const val CMD_GET_INFO: Byte = 0xA8.toByte()
+    const val CMD_UPDATE_DEVICE: Byte = 0xA9.toByte()
     const val CMD_SET_ENERGY: Byte = 0xAF.toByte()
-    const val CMD_SET_DRAWING_MODE: Byte = 0xBE.toByte()
+    const val CMD_SET_SPEED: Byte = 0xBD.toByte()
+    const val CMD_APPLY_ENERGY: Byte = 0xBE.toByte()
 
     /** Sequências fixas de "lattice": enviar antes e depois dos dados de imagem. */
     val LATTICE_START = byteArrayOf(
@@ -57,6 +70,16 @@ object CatProtocol {
         0x51, 0x78, 0xA6.toByte(), 0x00, 0x0B, 0x00,
         0xAA.toByte(), 0x55, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x17, 0x11, 0xFF.toByte()
+    )
+
+    /** Sinal de pausa enviado pela impressora (controle de fluxo). */
+    val FLOW_PAUSE = byteArrayOf(
+        0x51, 0x78, 0xAE.toByte(), 0x01, 0x01, 0x00, 0x10, 0x70, 0xFF.toByte()
+    )
+
+    /** Sinal de retomada enviado pela impressora (controle de fluxo). */
+    val FLOW_RESUME = byteArrayOf(
+        0x51, 0x78, 0xAE.toByte(), 0x01, 0x01, 0x00, 0x00, 0x00, 0xFF.toByte()
     )
 
     /** CRC-8 (poli 0x07, init 0x00) sobre os bytes informados. */
@@ -96,28 +119,45 @@ object CatProtocol {
         return out
     }
 
-    /** Avanço de papel: 1 byte de dados, exceto no MX10, que usa 2 bytes. */
-    fun feedPacket(lines: Int, isMx10: Boolean): ByteArray =
-        if (isMx10) {
-            buildPacket(CMD_FEED, byteArrayOf((lines and 0xFF).toByte(), ((lines shr 8) and 0xFF).toByte()))
-        } else {
-            buildPacket(CMD_FEED, byteArrayOf((lines and 0xFF).toByte()))
-        }
+    /** Consulta o estado da impressora (0xA3 com 1 byte de dados). */
+    fun getStatePacket(): ByteArray = buildPacket(CMD_GET_STATE, byteArrayOf(0x00))
 
-    fun retractPacket(lines: Int, isMx10: Boolean): ByteArray =
-        if (isMx10) {
-            buildPacket(CMD_RETRACT, byteArrayOf((lines and 0xFF).toByte(), ((lines shr 8) and 0xFF).toByte()))
-        } else {
-            buildPacket(CMD_RETRACT, byteArrayOf((lines and 0xFF).toByte()))
-        }
+    /**
+     * Inicia uma sessão de impressão (0xA3 com 1 byte de dados).
+     * Nos modelos novos (como a MXW01), o pacote leva um prefixo 0x12.
+     */
+    fun startPrintingPacket(newKind: Boolean): ByteArray {
+        val packet = buildPacket(CMD_GET_STATE, byteArrayOf(0x00))
+        return if (newKind) byteArrayOf(0x12) + packet else packet
+    }
 
-    fun setQualityPacket(): ByteArray = buildPacket(CMD_SET_QUALITY, byteArrayOf(0x33))
+    /** Define o DPI como 200 (comando 0xA4, dado 50). */
+    fun setDpiPacket(): ByteArray = buildPacket(CMD_SET_DPI, byteArrayOf(50))
 
-    /** Modo de desenho: true = imagens, false = texto. */
-    fun setDrawingModePacket(images: Boolean): ByteArray =
-        buildPacket(CMD_SET_DRAWING_MODE, byteArrayOf(if (images) 0 else 1))
+    /** Define a velocidade (comando 0xBD). Quanto menor, mais rápido. */
+    fun setSpeedPacket(value: Int): ByteArray =
+        buildPacket(CMD_SET_SPEED, byteArrayOf((value and 0xFF).toByte()))
 
-    fun getStatePacket(): ByteArray = buildPacket(CMD_GET_STATE, byteArrayOf())
+    /** Define a energia térmica (comando 0xAF, 2 bytes little-endian, máx. 0xFFFF). */
+    fun setEnergyPacket(amount: Int): ByteArray =
+        buildPacket(CMD_SET_ENERGY, byteArrayOf((amount and 0xFF).toByte(), ((amount shr 8) and 0xFF).toByte()))
+
+    /** Aplica a energia configurada (comando 0xBE, dado 0x01 = ligar). */
+    fun applyEnergyPacket(): ByteArray = buildPacket(CMD_APPLY_ENERGY, byteArrayOf(0x01))
+
+    /** Atualiza a configuração da impressora (comando 0xA9). */
+    fun updateDevicePacket(): ByteArray = buildPacket(CMD_UPDATE_DEVICE, byteArrayOf(0x00))
+
+    /** Consulta informações da impressora (comando 0xA8). */
+    fun getInfoPacket(): ByteArray = buildPacket(CMD_GET_INFO, byteArrayOf(0x00))
+
+    /** Avanço de papel (comando 0xA1, sempre com 2 bytes little-endian). */
+    fun feedPacket(lines: Int): ByteArray =
+        buildPacket(CMD_FEED, byteArrayOf((lines and 0xFF).toByte(), ((lines shr 8) and 0xFF).toByte()))
+
+    /** Recuo de papel (comando 0xA0, sempre com 2 bytes little-endian). */
+    fun retractPacket(lines: Int): ByteArray =
+        buildPacket(CMD_RETRACT, byteArrayOf((lines and 0xFF).toByte(), ((lines shr 8) and 0xFF).toByte()))
 
     /** Rotaciona o bitmap em 0/90/180/270 graus. */
     fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {
